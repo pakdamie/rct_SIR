@@ -1,0 +1,186 @@
+---
+title: "A simple example of how compartmental model can inform for randomized control trials"
+author: "Damie Pak"
+format: html
+editor: visual
+toc: true
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r}
+#| echo: false
+#| warning: false
+
+library(deSolve)
+library(ggplot2)
+library(reshape2)
+library(viridis)
+
+
+```
+
+## The simplest toy model
+
+Here, this is the simplest toy model that I created to show how epidemiological modeling- through simple compartmental models- can inform for randomized clinicial trials for vaccine efficacy. The underlying model is the standard *susceptible-infected-removed* (SIR) model:
+
+$$
+\begin{align*} 
+\frac{dS}{dt} = - \beta SI \\ 
+\frac{dI}{dt} = \beta SI - \gamma I \\
+\frac{dR}{dt} = \gamma I.
+\end{align*}
+$$
+Here, susceptibles ($S$) make contact with infected individuals ($I$) and will become infected themselves depending on the transmission coefficient ($\beta$). The infected individuals will be infectious for an average duration determined by the recovery rate $\gamma$. Recovered individuals ($R$) will then have life-long immunity.
+
+## Adding the randomized clinical trial
+
+For the *randomized clinical trial* (RCT), susceptible individuals are recruited into the two arms: the vaccination versus placebo. We modify the above SIR model by adding a recruitment rate:
+
+$$
+\frac{dS}{dt} = -\beta SI - rS.
+$$
+
+Assuming a 1:1 allocation, half of the recruited susceptible will be given the placebo and will enter the control population ($C$)
+
+$$
+\frac{dC}{dt} = \frac{1}{2}rS - \beta CI,
+$$
+and we will assume that the placebo offers no protection to the pathogen. For those that are recruited into the vaccinated arm ($V$):
+
+
+$$
+\frac{dV}{dt} = \frac{1}{2}rS - \epsilon \beta VI.
+$$
+I assume that the vaccine is 100% effective at blocking transmission, but vaccinated indivdiuals do have a risk - albeit lower than an unvaccinated individual - which is determined by a modifier $\epsilon$ that ranges from 0-1. When $\epsilon = 0$ than the vaccine is 100% effective at blocking infection while when $\epsilon = 1$, the vaccine is not effective.  
+
+The infected compartment is then modified to have infection from both the vaccinated and control arms:
+
+$$
+\frac{dI}{dt} = \beta I (S + \epsilon V + C) - \gamma I,
+$$
+we also assume that regardless of vaccination status, the recovery rate is still the same. The recovered compartment remains the same:
+
+$$
+\frac{dR}{dt} = \gamma I.
+$$
+The full model is then:
+
+$$
+\begin{align*} 
+\frac{dS}{dt} &= -\beta SI - rS \\ 
+\frac{dC}{dt} &= \frac{1}{2}rS - \beta CI \\
+\frac{dV}{dt} &= \frac{1}{2}rS - \epsilon \beta VI \\
+\frac{dI}{dt} &=  \beta I (S + \epsilon V + C) - \gamma I\\
+\frac{dR}{dt} &=   \gamma I\\
+\end{align*}
+$$
+
+And to track the total number of cases for those in the trial arms:
+
+$$
+\begin{align}
+\frac{T_C}{dt} =   \beta CI  \\
+\frac{T_V}{dt} = \epsilon \beta VI 
+\end{align}
+$$
+
+
+## Simulation with `deSolve`
+
+Here, is the code for the model if you're interested (unfold to see). Most differential equations are solved using the classic
+`deSolve` in R. 
+
+```{r}
+#| code-fold: true
+
+SIR_RCT<- function(t,state,param){
+with(as.list(c(state,param)),{
+    dS = -beta * S * I - r*S
+    dC = (1/2) * r * S - beta * C * I 
+    dV = (1/2) * r * S - eps * beta * V * I
+    dI = beta * I * (S + (eps * V) + C) - gamma * I
+    dR = gamma * I
+    dTC =  beta * C * I 
+    dTV =  eps * beta * V * I
+    return(list(c(dS,dC,dV,dI, dR, dTC, dTV)))})}
+
+#Initial conditions
+initial_states <-  c(S = 99999, C = 0, V = 0, I =1, R = 0, TC = 0 , TV = 0  )
+
+#Parameters
+param <- c(beta = 5e-6,
+           r = 0.005, 
+           eps = 0.05, 
+           gamma = 1/20)
+#Time step
+times <- seq(0, 365, 1/10)
+
+#Running
+out <- ode(func = SIR_RCT, 
+           times = times,
+           y = initial_states, 
+           parms = param)|> 
+           data.frame() |>
+           melt(id.vars = 'time')
+
+
+
+```
+
+Visualizing this (excluding the total cases from the arms)
+
+```{r}
+out_states <- subset(out, !(out$variable %in% c("TC", "TV")))
+```
+
+```{r}
+#| fig-cap: "The total cases across the different states"
+#| cap-location: margin
+ggplot(out_states, aes(x = time, y= log10(value+1), color = variable)) + 
+  geom_line(linewidth = 1.2) + 
+  xlab("Time (days)") + 
+  ylab("Total abundance (log10)") + 
+    scale_color_viridis(discrete = TRUE)+
+  facet_wrap(~factor(variable, levels =  c("S", "C", "I", "V", "R")),ncol = 2) + 
+  theme_classic() +
+  theme(legend.position = 'none',
+        strip.background = element_blank())
+
+```
+
+The total cases for both the arms
+```{r}
+
+out_total <- subset(out, (out$variable %in% c("TC", "TV")))
+
+
+
+ggplot(out_total, aes(x = time, y= log10(value+1), color = variable)) + 
+  geom_line(linewidth = 1.2) + 
+  xlab("Time (days)") + 
+  ylab("Total abundance (log10)") + 
+    scale_color_viridis(discrete = TRUE)+
+  theme_classic() +
+  theme(legend.position = 'none',
+        strip.background = element_blank())
+```
+
+## Calculating the vaccine efficacy
+
+Vaccine efficacy at time t, or $\sigma_t$, is calculated as: 
+
+$$
+\sigma_t = 1 - \frac{\text{cases in vaccinated group}}{\text{cases in control group}},
+$$
+such that:
+
+$$
+\sigma_t = 1 - \frac{T_C}{T_V}
+$$
+
+##Stochastic version
+
+For the stochastic version of the above model, we would use something called the Gillepsie algorithm.
+
+
